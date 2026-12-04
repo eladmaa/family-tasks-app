@@ -2,33 +2,36 @@ import React, { useState } from 'react';
 import { SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Profile } from '../types/database';
 import { ParentApprovalQueueScreen } from './ParentApprovalQueueScreen';
+import { ParentFamilyScreen } from './ParentFamilyScreen';
 import { ParentTasksScreen } from './ParentTasksScreen';
 
 interface Props {
   profile: Profile;
 }
 
-type ParentTab = 'approvals' | 'tasks';
+type ParentTab = 'queue' | 'tasks' | 'family';
 
 export function ParentNavigatorScreen({ profile }: Props) {
-  const [activeTab, setActiveTab] = useState<ParentTab>('approvals');
+  const [activeTab, setActiveTab] = useState<ParentTab>('queue');
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.content}>
-        {activeTab === 'approvals' ? (
+        {activeTab === 'queue' ? (
           <ParentApprovalQueueScreen profile={profile} />
-        ) : (
+        ) : activeTab === 'tasks' ? (
           <ParentTasksScreen profile={profile} />
+        ) : (
+          <ParentFamilyScreen profile={profile} />
         )}
       </View>
 
       <View style={styles.tabBar}>
         <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'approvals' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('approvals')}
+          style={[styles.tabBtn, activeTab === 'queue' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('queue')}
         >
-          <Text style={[styles.tabText, activeTab === 'approvals' && styles.tabTextActive]}>
+          <Text style={[styles.tabText, activeTab === 'queue' && styles.tabTextActive]}>
             תור אישורים
           </Text>
         </TouchableOpacity>
@@ -39,6 +42,15 @@ export function ParentNavigatorScreen({ profile }: Props) {
         >
           <Text style={[styles.tabText, activeTab === 'tasks' && styles.tabTextActive]}>
             ניהול משימות
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'family' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('family')}
+        >
+          <Text style={[styles.tabText, activeTab === 'family' && styles.tabTextActive]}>
+            משפחה ופרסים
           </Text>
         </TouchableOpacity>
       </View>
@@ -59,7 +71,8 @@ const styles = StyleSheet.create({
   },
   tabBtn: {
     flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 4,
     borderRadius: 10,
     alignItems: 'center',
     backgroundColor: '#f3f4f6',
@@ -68,7 +81,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#1d4ed8',
   },
   tabText: {
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '600',
     color: '#374151',
   },
