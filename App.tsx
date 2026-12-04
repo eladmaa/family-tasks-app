@@ -1,8 +1,9 @@
 import React from 'react';
-import { ActivityIndicator, I18nManager, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, I18nManager, SafeAreaView, StyleSheet, Text } from 'react-native';
 import { useSessionProfile } from './src/hooks/useSessionProfile';
-import { ChildBoardScreen } from './src/screens/ChildBoardScreen';
-import { ParentApprovalQueueScreen } from './src/screens/ParentApprovalQueueScreen';
+import { ChildNavigatorScreen } from './src/screens/ChildNavigatorScreen';
+import { LoginScreen } from './src/screens/LoginScreen';
+import { ParentNavigatorScreen } from './src/screens/ParentNavigatorScreen';
 
 I18nManager.allowRTL(true);
 
@@ -19,23 +20,17 @@ export default function App() {
   }
 
   if (!profile) {
-    return (
-      <SafeAreaView style={styles.center}>
-        <Text style={styles.title}>ניהול משימות משפחתי</Text>
-        <Text style={styles.hint}>יש להתחבר לחשבון משפחתי כדי להמשיך.</Text>
-      </SafeAreaView>
-    );
+    return <LoginScreen />;
   }
 
   return profile.role === 'parent' ? (
-    <ParentApprovalQueueScreen profile={profile} />
+    <ParentNavigatorScreen profile={profile} />
   ) : (
-    <ChildBoardScreen profile={profile} />
+    <ChildNavigatorScreen profile={profile} />
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
-  title: { fontSize: 22, fontWeight: '700', marginBottom: 8 },
-  hint: { fontSize: 15, color: '#555', textAlign: 'center' },
+  hint: { fontSize: 15, color: '#555', textAlign: 'center', marginTop: 10 },
 });
