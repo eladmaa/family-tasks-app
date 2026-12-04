@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Image,
   RefreshControl,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -18,103 +19,90 @@ interface Props {
   profile: Profile;
 }
 
-type QueueEntry =
-  | { kind: 'task'; task: TaskItem }
-  | { kind: 'redemption'; redemption: RewardRedemption };
-
 export function ParentApprovalQueueScreen({ profile }: Props) {
-  const [queueTasks, setQueueTasks] = useState<TaskItem[]>([]);
-  const [pendingRedemptions, setPendingRedemptions] = useState<RewardRedemption[]>([]);
-  const [membersById, setMembersById] = useState<Record<string, Profile>>({});
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [redemptions, setRedemptions] = useState<RewardRedemption[]>([]);
   const [rewardsById, setRewardsById] = useState<Record<string, RewardItem>>({});
+  const [profilesById, setProfilesById] = useState<Record<string, Profile>>({});
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
+
+  const [bonusByTaskId, setBonusByTaskId] = useState<Record<string, string>>({});
+  const [proposalPointsByTaskId, setProposalPointsByTaskId] = useState<Record<string, string>>({});
+  const [noteByTaskId, setNoteByTaskId] = useState<Record<string, string>>({});
+
   const [refreshing, setRefreshing] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  const hydrateSignedUrls = useCallback(async (tasks: TaskItem[]) => {
-    const entries = await Promise.all(
-      tasks
-        .filter((t) => Boolean(t.proof_image_url))
-        .map(async (t) => {
-          const path = t.proof_image_url as string;
-          const { data, error } = await supabase.storage
-            .from('task-proofs')
-            .createSignedUrl(path, 3600);
-          if (error || !data?.signedUrl) {
-            return null;
-          }
-          return [t.id, data.signedUrl] as const;
-        })
-    );
-
-    const nextMap: Record<string, string> = {};
-    for (const entry of entries) {
-      if (entry) {
-        nextMap[entry[0]] = entry[1];
-      }
-    }
-    setSignedUrls(nextMap);
-  }, []);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadQueue = useCallback(async () => {
     setRefreshing(true);
 
-    const [tasksRes, redemptionsRes, profilesRes, rewardsRes] = await Promise.all([
+    const [tasksRes, redemptionsRes, rewardsRes, profilesRes] = await Promise.all([
       supabase
         .from('tasks')
         .select('*')
         .eq('family_id', profile.family_id)
         .in('status', ['submitted', 'proposed_pending'])
-        .order('updated_at', { ascending: true }),
+        .order('updated_at', { ascending: false }),
       supabase
         .from('reward_redemptions')
         .select('*')
         .eq('family_id', profile.family_id)
         .eq('status', 'requested')
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('profiles')
-        .select('*')
-        .eq('family_id', profile.family_id),
-      supabase
-        .from('rewards')
-        .select('*')
-        .eq('family_id', profile.family_id),
+        .order('created_at', { ascending: false }),
+      supabase.from('rewards').select('*').eq('family_id', profile.family_id),
+      supabase.from('profiles').select('*').eq('family_id', profile.family_id),
     ]);
 
-    if (!profilesRes.error && profilesRes.data) {
-      const mMap: Record<string, Profile> = {};
-      for (const m of profilesRes.data as Profile[]) {
-        mMap[m.id] = m;
-      }
-      setMembersById(mMap);
+    const nextRewardsMap: Record<string, RewardItem> = {};
+    for (const r of (rewardsRes.data ?? []) as RewardItem[]) {
+      nextRewardsMap[r.id] = r;
     }
+    setRewardsById(nextRewardsMap);
 
-    if (!rewardsRes.error && rewardsRes.data) {
-      const rMap: Record<string, RewardItem> = {};
-      for (const r of rewardsRes.data as RewardItem[]) {
-        rMap[r.id] = r;
-      }
-      setRewardsById(rMap);
+    const nextProfilesMap: Record<string, Profile> = {};
+    for (const p of (profilesRes.data ?? []) as Profile[]) {
+      nextProfilesMap[p.id] = p;
     }
+    setProfilesById(nextProfilesMap);
 
     if (tasksRes.error) {
-      Alert.alert('שגיאה בטעינת משימות', tasksRes.error.message);
+      Alert.alert('שגיאה בטעינת משימות לאישור', tasksRes.error.message);
     } else {
-      const items = (tasksRes.data ?? []) as TaskItem[];
-      setQueueTasks(items);
-      await hydrateSignedUrls(items);
+      const pendingTasks = (tasksRes.data ?? []) as TaskItem[];
+      setTasks(pendingTasks);
+
+      setProposalPointsByTaskId((prev) => {
+        const next = { ...prev };
+        for (const t of pendingTasks) {
+          if (t.status === 'proposed_pending' && !next[t.id]) {
+            next[t.id] = String(t.points_base);
+          }
+        }
+        return next;
+      });
+
+      const nextUrls: Record<string, string> = {};
+      for (const t of pendingTasks) {
+        if (t.proof_image_url) {
+          const { data } = await supabase.storage
+            .from('task-proofs')
+            .createSignedUrl(t.proof_image_url, 3600);
+          if (data?.signedUrl) {
+            nextUrls[t.id] = data.signedUrl;
+          }
+        }
+      }
+      setSignedUrls(nextUrls);
     }
 
     if (redemptionsRes.error) {
       Alert.alert('שגיאה בטעינת בקשות מימוש', redemptionsRes.error.message);
     } else {
-      setPendingRedemptions((redemptionsRes.data ?? []) as RewardRedemption[]);
+      setRedemptions((redemptionsRes.data ?? []) as RewardRedemption[]);
     }
 
     setRefreshing(false);
-  }, [hydrateSignedUrls, profile.family_id]);
+  }, [profile.family_id]);
 
   useEffect(() => {
     loadQueue();
@@ -152,180 +140,338 @@ export function ParentApprovalQueueScreen({ profile }: Props) {
     };
   }, [loadQueue, profile.family_id, profile.id]);
 
-  const entries: QueueEntry[] = useMemo(() => {
-    const taskEntries: QueueEntry[] = queueTasks.map((task) => ({ kind: 'task', task }));
-    const redemptionEntries: QueueEntry[] = pendingRedemptions.map((redemption) => ({
-      kind: 'redemption',
-      redemption,
-    }));
-    return [...taskEntries, ...redemptionEntries];
-  }, [pendingRedemptions, queueTasks]);
+  async function handleApproveTask(task: TaskItem) {
+    if (busyId) return;
+    const rawBonus = bonusByTaskId[task.id]?.trim() ?? '0';
+    const parsedBonus = Number.parseInt(rawBonus, 10);
+    const extraBonus = Number.isFinite(parsedBonus) && parsedBonus > 0 ? parsedBonus : 0;
+    const customNote = (noteByTaskId[task.id] ?? '').trim() || null;
 
-  async function handleSignOut() {
-    if (signingOut) return;
-    setSigningOut(true);
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      setSigningOut(false);
-      Alert.alert('התנתקות נכשלה', error.message);
-    }
-  }
-
-  async function handleApproveTask(taskId: string) {
-    if (busyKey) return;
-    setBusyKey(`task-${taskId}`);
+    setBusyId(task.id);
     const { error } = await supabase.rpc('approve_task', {
-      p_task_id: taskId,
-      p_extra_bonus: 0,
-      p_parent_note: 'אושר',
+      p_task_id: task.id,
+      p_extra_bonus: extraBonus,
+      p_parent_note: customNote,
     });
-    setBusyKey(null);
+    setBusyId(null);
 
     if (error) {
-      Alert.alert('שגיאה באישור', error.message);
+      Alert.alert('שגיאה באישור המשימה', error.message);
       return;
     }
+
+    setNoteByTaskId((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
     loadQueue();
   }
 
-  async function handleApproveProposal(task: TaskItem) {
-    if (busyKey) return;
-    setBusyKey(`proposal-${task.id}`);
-    const { error } = await supabase
-      .from('tasks')
-      .update({
-        status: 'in_progress',
-        assigned_to_user_id: task.assigned_to_user_id ?? task.created_by_user_id,
-        parent_note: 'ההצעה אושרה לביצוע',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', task.id)
-      .eq('family_id', profile.family_id);
-    setBusyKey(null);
-
-    if (error) {
-      Alert.alert('שגיאה באישור הצעה', error.message);
+  async function handleRequestRevision(task: TaskItem) {
+    if (busyId) return;
+    const note = (noteByTaskId[task.id] ?? '').trim();
+    if (!note) {
+      Alert.alert('נדרשת הערת תיקון', 'יש להזין הערה ברורה לילד לפני החזרה לתיקון.');
       return;
     }
-    loadQueue();
-  }
 
-  async function handleRevision(taskId: string) {
-    if (busyKey) return;
-    setBusyKey(`rev-${taskId}`);
+    setBusyId(task.id);
     const { error } = await supabase.rpc('request_task_revision', {
-      p_task_id: taskId,
-      p_parent_note: 'נא לצלם שוב לאחר השלמת הפרטים האחרונים',
+      p_task_id: task.id,
+      p_parent_note: note,
     });
-    setBusyKey(null);
+    setBusyId(null);
 
     if (error) {
       Alert.alert('שגיאה בהחזרה לתיקון', error.message);
       return;
     }
+
+    setNoteByTaskId((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
     loadQueue();
   }
 
-  async function handleRejectTask(taskId: string, note: string) {
-    if (busyKey) return;
-    setBusyKey(`rej-task-${taskId}`);
+  async function handleRejectTask(task: TaskItem) {
+    if (busyId) return;
+    const note = (noteByTaskId[task.id] ?? '').trim() || null;
+
+    setBusyId(task.id);
     const { error } = await supabase.rpc('reject_task', {
-      p_task_id: taskId,
+      p_task_id: task.id,
       p_parent_note: note,
     });
-    setBusyKey(null);
+    setBusyId(null);
 
     if (error) {
-      Alert.alert('שגיאה בדחיית משימה', error.message);
+      Alert.alert('שגיאה בדחיית המשימה', error.message);
       return;
     }
+
+    setNoteByTaskId((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
     loadQueue();
   }
 
-  async function handleApproveRedemption(redemptionId: string) {
-    if (busyKey) return;
-    setBusyKey(`red-app-${redemptionId}`);
+  async function handleApproveProposal(task: TaskItem) {
+    if (busyId) return;
+    const rawPoints = proposalPointsByTaskId[task.id] ?? String(task.points_base);
+    const finalPoints = Number.parseInt(rawPoints, 10);
+    if (!Number.isFinite(finalPoints) || finalPoints <= 0) {
+      Alert.alert('ניקוד לא תקין', 'יש להזין מספר נקודות חיובי לאישור ההצעה.');
+      return;
+    }
+
+    const childId = task.assigned_to_user_id ?? task.created_by_user_id;
+    const customNote = (noteByTaskId[task.id] ?? '').trim() || null;
+
+    setBusyId(task.id);
+    const { error } = await supabase
+      .from('tasks')
+      .update({
+        status: 'in_progress',
+        points_base: finalPoints,
+        assigned_to_user_id: childId,
+        parent_note: customNote,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', task.id)
+      .eq('family_id', profile.family_id);
+    setBusyId(null);
+
+    if (error) {
+      Alert.alert('שגיאה באישור ההצעה', error.message);
+      return;
+    }
+
+    setNoteByTaskId((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
+    loadQueue();
+  }
+
+  async function handleApproveRedemption(redemption: RewardRedemption) {
+    if (busyId) return;
+    setBusyId(redemption.id);
     const { error } = await supabase.rpc('approve_reward_redemption', {
-      p_redemption_id: redemptionId,
+      p_redemption_id: redemption.id,
     });
-    setBusyKey(null);
+    setBusyId(null);
 
     if (error) {
-      Alert.alert('שגיאה באישור מימוש', error.message);
+      Alert.alert('שגיאה באישור מימוש הפרס', error.message);
       return;
     }
     loadQueue();
   }
 
-  async function handleRejectRedemption(redemptionId: string) {
-    if (busyKey) return;
-    setBusyKey(`red-rej-${redemptionId}`);
+  async function handleRejectRedemption(redemption: RewardRedemption) {
+    if (busyId) return;
+    setBusyId(redemption.id);
     const { error } = await supabase.rpc('reject_reward_redemption', {
-      p_redemption_id: redemptionId,
+      p_redemption_id: redemption.id,
     });
-    setBusyKey(null);
+    setBusyId(null);
 
     if (error) {
-      Alert.alert('שגיאה בדחיית מימוש', error.message);
+      Alert.alert('שגיאה בדחיית בקשת המימוש', error.message);
       return;
     }
     loadQueue();
   }
+
+  const submittedTasks = tasks.filter((t) => t.status === 'submitted');
+  const proposedTasks = tasks.filter((t) => t.status === 'proposed_pending');
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.headerRow}>
-        <Text style={styles.header}>תור אישורים — {profile.display_name}</Text>
-        <TouchableOpacity
-          style={[styles.signOutBtn, signingOut && styles.btnDisabled]}
-          onPress={handleSignOut}
-          disabled={signingOut}
-        >
-          {signingOut ? (
-            <ActivityIndicator size="small" color="#374151" />
-          ) : (
-            <Text style={styles.signOutText}>התנתק</Text>
-          )}
-        </TouchableOpacity>
-      </View>
-
-      <FlatList
-        data={entries}
-        keyExtractor={(item) =>
-          item.kind === 'task' ? `task-${item.task.id}` : `redemption-${item.redemption.id}`
-        }
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadQueue} />}
-        ListEmptyComponent={
-          <Text style={styles.empty}>אין פריטים שממתינים לאישור או טיפול כרגע.</Text>
-        }
-        renderItem={({ item }) => {
-          if (item.kind === 'redemption') {
-            const { redemption } = item;
-            const childName = membersById[redemption.child_user_id]?.display_name ?? 'ילד';
-            const rewardTitle = rewardsById[redemption.reward_id]?.title ?? 'פרס משפחתי';
-            const isBusy =
-              busyKey === `red-app-${redemption.id}` || busyKey === `red-rej-${redemption.id}`;
+      >
+        <Text style={styles.header}>תור אישורים ({submittedTasks.length + proposedTasks.length + redemptions.length})</Text>
+
+        <Text style={styles.sectionTitle}>הגשות משימה ממתינות ({submittedTasks.length})</Text>
+        {submittedTasks.length === 0 ? (
+          <Text style={styles.empty}>אין הגשות משימה ממתינות כרגע.</Text>
+        ) : (
+          submittedTasks.map((task) => {
+            const childId = task.assigned_to_user_id ?? task.created_by_user_id;
+            const childName = profilesById[childId]?.display_name ?? 'ילד';
+            const isBusy = busyId === task.id;
 
             return (
-              <View style={styles.card}>
-                <Text style={styles.badgeRedemption}>בקשת מימוש פרס</Text>
-                <Text style={styles.title}>{rewardTitle}</Text>
-                <Text style={styles.meta}>
-                  ילד: {childName} | עלות: {redemption.points_spent} נקודות
-                </Text>
+              <View key={task.id} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>{task.title}</Text>
+                  <Text style={styles.pointsBadge}>{task.points_base} נקודות</Text>
+                </View>
+                <Text style={styles.meta}>מגיש: {childName}</Text>
+                {task.description ? <Text style={styles.meta}>{task.description}</Text> : null}
 
-                <View style={styles.actions}>
+                {signedUrls[task.id] ? (
+                  <Image source={{ uri: signedUrls[task.id] }} style={styles.proofImage} />
+                ) : null}
+
+                <Text style={styles.label}>בונוס איכות/זריזות אופציונלי</Text>
+                <TextInput
+                  style={styles.input}
+                  value={bonusByTaskId[task.id] ?? ''}
+                  onChangeText={(val) => setBonusByTaskId((prev) => ({ ...prev, [task.id]: val }))}
+                  keyboardType="number-pad"
+                  placeholder="0"
+                />
+
+                <Text style={styles.label}>הערה לילד (חובה בהחזרה לתיקון, אופציונלי באישור/דחייה)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={noteByTaskId[task.id] ?? ''}
+                  onChangeText={(val) => setNoteByTaskId((prev) => ({ ...prev, [task.id]: val }))}
+                  placeholder="למשל: נא לצלם גם את הרצפה בחדר"
+                />
+
+                <View style={styles.actionsRow}>
                   <TouchableOpacity
                     style={[styles.approveBtn, isBusy && styles.btnDisabled]}
-                    onPress={() => handleApproveRedemption(redemption.id)}
+                    onPress={() => handleApproveTask(task)}
                     disabled={isBusy}
                   >
-                    <Text style={styles.btnText}>אשר מימוש</Text>
+                    {isBusy ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>אשר וזכה נקודות</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.revisionBtn, isBusy && styles.btnDisabled]}
+                    onPress={() => handleRequestRevision(task)}
+                    disabled={isBusy}
+                  >
+                    <Text style={styles.btnText}>החזר לתיקון</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[styles.rejectBtn, isBusy && styles.btnDisabled]}
-                    onPress={() => handleRejectRedemption(redemption.id)}
+                    onPress={() => handleRejectTask(task)}
+                    disabled={isBusy}
+                  >
+                    <Text style={styles.btnText}>דחה</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })
+        )}
+
+        <Text style={styles.sectionTitle}>הצעות משימה מילדים ({proposedTasks.length})</Text>
+        {proposedTasks.length === 0 ? (
+          <Text style={styles.empty}>אין הצעות משימה חדשות כרגע.</Text>
+        ) : (
+          proposedTasks.map((task) => {
+            const childId = task.assigned_to_user_id ?? task.created_by_user_id;
+            const childName = profilesById[childId]?.display_name ?? 'ילד';
+            const isBusy = busyId === task.id;
+
+            return (
+              <View key={task.id} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>{task.title}</Text>
+                  <Text style={styles.proposalBadge}>הצעה של {childName}</Text>
+                </View>
+                {task.description ? <Text style={styles.meta}>{task.description}</Text> : null}
+
+                {signedUrls[task.id] ? (
+                  <Image source={{ uri: signedUrls[task.id] }} style={styles.proofImage} />
+                ) : null}
+
+                <Text style={styles.label}>ניקוד סופי שייקבע למשימה</Text>
+                <TextInput
+                  style={styles.input}
+                  value={proposalPointsByTaskId[task.id] ?? String(task.points_base)}
+                  onChangeText={(val) =>
+                    setProposalPointsByTaskId((prev) => ({ ...prev, [task.id]: val }))
+                  }
+                  keyboardType="number-pad"
+                  placeholder={String(task.points_base)}
+                />
+
+                <Text style={styles.label}>הערה לילד (אופציונלי)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={noteByTaskId[task.id] ?? ''}
+                  onChangeText={(val) => setNoteByTaskId((prev) => ({ ...prev, [task.id]: val }))}
+                  placeholder="הערה או הנחיה לביצוע"
+                />
+
+                <View style={styles.actionsRow}>
+                  <TouchableOpacity
+                    style={[styles.approveBtn, isBusy && styles.btnDisabled]}
+                    onPress={() => handleApproveProposal(task)}
+                    disabled={isBusy}
+                  >
+                    {isBusy ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>אשר והפעל משימה</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.rejectBtn, isBusy && styles.btnDisabled]}
+                    onPress={() => handleRejectTask(task)}
+                    disabled={isBusy}
+                  >
+                    <Text style={styles.btnText}>דחה הצעה</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })
+        )}
+
+        <Text style={styles.sectionTitle}>בקשות למימוש פרסים ({redemptions.length})</Text>
+        {redemptions.length === 0 ? (
+          <Text style={styles.empty}>אין בקשות למימוש פרסים כרגע.</Text>
+        ) : (
+          redemptions.map((item) => {
+            const childName = profilesById[item.child_user_id]?.display_name ?? 'ילד';
+            const rewardTitle = rewardsById[item.reward_id]?.title ?? 'פרס';
+            const isBusy = busyId === item.id;
+
+            return (
+              <View key={item.id} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>{rewardTitle}</Text>
+                  <Text style={styles.pointsBadge}>{item.points_spent} נקודות</Text>
+                </View>
+                <Text style={styles.meta}>מבקש: {childName}</Text>
+
+                <View style={styles.actionsRow}>
+                  <TouchableOpacity
+                    style={[styles.approveBtn, isBusy && styles.btnDisabled]}
+                    onPress={() => handleApproveRedemption(item)}
+                    disabled={isBusy}
+                  >
+                    {isBusy ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>אשר מימוש</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.rejectBtn, isBusy && styles.btnDisabled]}
+                    onPress={() => handleRejectRedemption(item)}
                     disabled={isBusy}
                   >
                     <Text style={styles.btnText}>דחה בקשה</Text>
@@ -333,151 +479,57 @@ export function ParentApprovalQueueScreen({ profile }: Props) {
                 </View>
               </View>
             );
-          }
-
-          const { task } = item;
-          const imageUri = signedUrls[task.id];
-          const isProposal = task.status === 'proposed_pending';
-          const childName =
-            membersById[task.assigned_to_user_id ?? task.created_by_user_id]?.display_name ??
-            'ילד';
-          const isBusy =
-            busyKey === `task-${task.id}` ||
-            busyKey === `proposal-${task.id}` ||
-            busyKey === `rev-${task.id}` ||
-            busyKey === `rej-task-${task.id}`;
-
-          return (
-            <View style={styles.card}>
-              <Text style={isProposal ? styles.badgeProposal : styles.badgeSubmitted}>
-                {isProposal ? 'הצעת משימה מילד' : 'הגשת משימה לאישור'}
-              </Text>
-              <Text style={styles.title}>{task.title}</Text>
-              {task.description ? (
-                <Text style={styles.desc}>{task.description}</Text>
-              ) : null}
-              <Text style={styles.meta}>
-                ילד: {childName} | ניקוד: {task.points_base}
-              </Text>
-
-              {imageUri ? (
-                <Image source={{ uri: imageUri }} style={styles.proofImage} resizeMode="cover" />
-              ) : task.proof_image_url ? (
-                <Text style={styles.path}>טוען תמונת הוכחה...</Text>
-              ) : null}
-
-              <View style={styles.actions}>
-                {isProposal ? (
-                  <TouchableOpacity
-                    style={[styles.approveBtn, isBusy && styles.btnDisabled]}
-                    onPress={() => handleApproveProposal(task)}
-                    disabled={isBusy}
-                  >
-                    <Text style={styles.btnText}>אשר הצעה</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <>
-                    <TouchableOpacity
-                      style={[styles.approveBtn, isBusy && styles.btnDisabled]}
-                      onPress={() => handleApproveTask(task.id)}
-                      disabled={isBusy}
-                    >
-                      <Text style={styles.btnText}>אשר וזכה נקודות</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[styles.revisionBtn, isBusy && styles.btnDisabled]}
-                      onPress={() => handleRevision(task.id)}
-                      disabled={isBusy}
-                    >
-                      <Text style={styles.btnText}>החזר לתיקון</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
-
-                <TouchableOpacity
-                  style={[styles.rejectBtn, isBusy && styles.btnDisabled]}
-                  onPress={() =>
-                    handleRejectTask(
-                      task.id,
-                      isProposal ? 'ההצעה נדחתה' : 'המשימה נדחתה'
-                    )
-                  }
-                  disabled={isBusy}
-                >
-                  <Text style={styles.btnText}>דחה</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          );
-        }}
-      />
+          })
+        )}
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f6f7f9', padding: 16 },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
+  container: { flex: 1, backgroundColor: '#f6f7f9' },
+  scrollContent: { padding: 16, gap: 12 },
+  header: { fontSize: 20, fontWeight: '800', color: '#111827', textAlign: 'right' },
+  sectionTitle: { fontSize: 17, fontWeight: '700', color: '#111827', marginTop: 6, textAlign: 'right' },
+  card: { backgroundColor: '#fff', borderRadius: 12, padding: 14, gap: 8 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  cardTitle: { fontSize: 16, fontWeight: '700', color: '#111827', flex: 1, textAlign: 'right' },
+  pointsBadge: {
+    backgroundColor: '#eff6ff',
+    color: '#1d4ed8',
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    fontSize: 12,
   },
-  header: { fontSize: 20, fontWeight: '700', flex: 1, textAlign: 'right', marginLeft: 8 },
-  signOutBtn: {
-    backgroundColor: '#fff',
+  proposalBadge: {
+    backgroundColor: '#fef3c7',
+    color: '#92400e',
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    fontSize: 12,
+  },
+  meta: { fontSize: 13, color: '#4b5563', textAlign: 'right' },
+  proofImage: { width: '100%', height: 180, borderRadius: 8, backgroundColor: '#e5e7eb' },
+  label: { fontSize: 12, fontWeight: '600', color: '#374151', textAlign: 'right' },
+  input: {
     borderWidth: 1,
     borderColor: '#d1d5db',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
     borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14,
+    textAlign: 'right',
+    backgroundColor: '#fafafa',
   },
-  signOutText: { color: '#374151', fontWeight: '600', fontSize: 13 },
+  actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  approveBtn: { backgroundColor: '#16a34a', paddingVertical: 9, paddingHorizontal: 12, borderRadius: 8 },
+  revisionBtn: { backgroundColor: '#d97706', paddingVertical: 9, paddingHorizontal: 12, borderRadius: 8 },
+  rejectBtn: { backgroundColor: '#dc2626', paddingVertical: 9, paddingHorizontal: 12, borderRadius: 8 },
+  btnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   btnDisabled: { opacity: 0.6 },
-  empty: { fontSize: 15, color: '#666', textAlign: 'center', marginTop: 32 },
-  card: { backgroundColor: '#fff', padding: 14, borderRadius: 12, marginBottom: 10 },
-  badgeSubmitted: {
-    alignSelf: 'flex-start',
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#1d4ed8',
-    backgroundColor: '#eff6ff',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    marginBottom: 6,
-  },
-  badgeProposal: {
-    alignSelf: 'flex-start',
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#0f766e',
-    backgroundColor: '#f0fdfa',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    marginBottom: 6,
-  },
-  badgeRedemption: {
-    alignSelf: 'flex-start',
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#7c3aed',
-    backgroundColor: '#f5f3ff',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    marginBottom: 6,
-  },
-  title: { fontSize: 17, fontWeight: '700', color: '#111827', textAlign: 'right' },
-  desc: { fontSize: 13, color: '#4b5563', marginTop: 4, textAlign: 'right' },
-  meta: { fontSize: 13, color: '#555', marginTop: 4, textAlign: 'right' },
-  path: { fontSize: 12, color: '#475569', marginTop: 8, textAlign: 'right' },
-  proofImage: { width: '100%', height: 220, borderRadius: 10, marginTop: 10, backgroundColor: '#e5e7eb' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
-  approveBtn: { backgroundColor: '#16a34a', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
-  revisionBtn: { backgroundColor: '#d97706', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
-  rejectBtn: { backgroundColor: '#dc2626', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
-  btnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+  empty: { textAlign: 'center', color: '#6b7280', paddingVertical: 14, fontSize: 14 },
 });
